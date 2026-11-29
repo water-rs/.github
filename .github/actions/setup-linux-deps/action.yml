@@ -269,10 +269,35 @@ runs:
         if merged_cflags:
             exports["NIX_CFLAGS_COMPILE"] = " ".join(merged_cflags)
 
+        def ld_tokens_to_cc_link_flags(tokens):
+            out = []
+            i = 0
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "-rpath" and i + 1 < len(tokens):
+                    out.append(f"-Wl,-rpath,{tokens[i + 1]}")
+                    i += 2
+                elif tok == "-L" and i + 1 < len(tokens):
+                    out.append(f"-L{tokens[i + 1]}")
+                    i += 2
+                elif tok.startswith(("-L", "-Wl,")):
+                    out.append(tok)
+                    i += 1
+                else:
+                    out.append(f"-Wl,{tok}")
+                    i += 1
+            return out
+
         existing_ldflags = shlex.split(os.environ.get("NIX_LDFLAGS", ""))
         merged_ldflags = dedup_flag_pairs(existing_ldflags + ldflags_tokens + rpath_tokens)
         if merged_ldflags:
             exports["NIX_LDFLAGS"] = " ".join(merged_ldflags)
+            existing_cflags_link = shlex.split(os.environ.get("NIX_CFLAGS_LINK", ""))
+            merged_cflags_link = dedup_flag_pairs(
+                existing_cflags_link + ld_tokens_to_cc_link_flags(merged_ldflags)
+            )
+            if merged_cflags_link:
+                exports["NIX_CFLAGS_LINK"] = " ".join(merged_cflags_link)
 
         exports.update(extra_exports)
 
@@ -344,6 +369,10 @@ runs:
             exit 1
           fi
         done
+        if [ -z "${NIX_CFLAGS_LINK:-}" ]; then
+          echo "::error::NIX_CFLAGS_LINK must be exported by setup-linux-deps"
+          exit 1
+        fi
         if [ "${INPUT_GPU}" = "true" ]; then
           test -f "${VK_DRIVER_FILES}"
           test "${VK_ICD_FILENAMES}" = "${VK_DRIVER_FILES}"
