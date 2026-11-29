@@ -38,22 +38,29 @@ jobs:
           gpu: "true"
           runtime-fonts: "true"
           extra: "valgrind freetype libclang xvfb openssl libcxx"
+      - uses: dtolnay/rust-toolchain@stable
       - name: Verify headless and minimal flake devShells evaluate cleanly
         shell: bash
         run: |
           set -euo pipefail
           nix print-dev-env --json "path:.#headless" >/dev/null
           nix print-dev-env --json "path:.#minimal" >/dev/null
-      - name: Verify compiled binaries record direct DT_NEEDED for libz.so.1
+      - name: Verify cc and rustc+lld binaries record direct DT_NEEDED for libz.so.1
         shell: bash
         run: |
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
-          cc "$tmp/probe.c" -o "$tmp/probe"
-          readelf -d "$tmp/probe" | grep -F 'Shared library: [libz.so.1]'
-          "$tmp/probe"
+          cc "$tmp/probe.c" -o "$tmp/probe_c"
+          readelf -d "$tmp/probe_c" | grep -F 'Shared library: [libz.so.1]'
+          "$tmp/probe_c"
+
+          printf 'fn main() {}\n' > "$tmp/probe.rs"
+          RUSTC_BOOTSTRAP=1 rustc -Z unstable-options -C linker-features=+lld "$tmp/probe.rs" -o "$tmp/probe_rs"
+          readelf -d "$tmp/probe_rs" | grep -F 'Shared library: [libz.so.1]'
+          readelf -d "$tmp/probe_rs" | grep -E 'R(UN)?PATH' | grep -F -- '-zlib-'
+          "$tmp/probe_rs"
 
   result:
     name: CI result
