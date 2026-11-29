@@ -57,7 +57,7 @@ jobs:
           "$tmp/probe_c"
 
           printf 'fn main() {}\n' > "$tmp/probe.rs"
-          rustc -C linker-features=+lld "$tmp/probe.rs" -o "$tmp/probe_rs"
+          RUSTC_BOOTSTRAP=1 rustc -Z unstable-options -C linker-features=+lld "$tmp/probe.rs" -o "$tmp/probe_rs"
           readelf -d "$tmp/probe_rs" | grep -F 'Shared library: [libz.so.1]'
           readelf -d "$tmp/probe_rs" | grep -E 'R(UN)?PATH' | grep -F -- '-zlib-'
           "$tmp/probe_rs"
