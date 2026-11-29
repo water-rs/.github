@@ -373,6 +373,13 @@ runs:
           echo "::error::NIX_CFLAGS_LINK must be exported by setup-linux-deps"
           exit 1
         fi
+        case " ${NIX_CFLAGS_LINK} " in
+          *" -Wl,-l:libz.so.1 "*) ;;
+          *)
+            echo "::error::NIX_CFLAGS_LINK must include -Wl,-l:libz.so.1"
+            exit 1
+            ;;
+        esac
         if [ "${INPUT_GPU}" = "true" ]; then
           test -f "${VK_DRIVER_FILES}"
           test "${VK_ICD_FILENAMES}" = "${VK_DRIVER_FILES}"
