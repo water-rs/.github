@@ -51,13 +51,16 @@ jobs:
           set -euo pipefail
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
+          # Place an empty static libz.a ahead of Nix's -L dirs (mirroring libz-sys's
+          # OUT_DIR) to prove -l:libz.so.1 skips static archives and records DT_NEEDED.
+          ar rcs "$tmp/libz.a"
           printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
-          cc "$tmp/probe.c" -o "$tmp/probe_c"
+          cc -L "$tmp" "$tmp/probe.c" -o "$tmp/probe_c"
           readelf -d "$tmp/probe_c" | grep -F 'Shared library: [libz.so.1]'
           "$tmp/probe_c"
 
           printf 'fn main() {}\n' > "$tmp/probe.rs"
-          RUSTC_BOOTSTRAP=1 rustc -Z unstable-options -C linker-features=+lld "$tmp/probe.rs" -o "$tmp/probe_rs"
+          RUSTC_BOOTSTRAP=1 rustc -Z unstable-options -C linker-features=+lld -L "$tmp" "$tmp/probe.rs" -o "$tmp/probe_rs"
           readelf -d "$tmp/probe_rs" | grep -F 'Shared library: [libz.so.1]'
           readelf -d "$tmp/probe_rs" | grep -E 'R(UN)?PATH' | grep -F -- '-zlib-'
           "$tmp/probe_rs"
