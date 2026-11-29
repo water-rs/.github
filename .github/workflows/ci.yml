@@ -44,6 +44,16 @@ jobs:
           set -euo pipefail
           nix print-dev-env --json "path:.#headless" >/dev/null
           nix print-dev-env --json "path:.#minimal" >/dev/null
+      - name: Verify compiled binaries record direct DT_NEEDED for libz.so.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          printf 'int main(void) { return 0; }\n' > "$tmp/probe.c"
+          cc "$tmp/probe.c" -o "$tmp/probe"
+          readelf -d "$tmp/probe" | grep -F 'Shared library: [libz.so.1]'
+          "$tmp/probe"
 
   result:
     name: CI result
