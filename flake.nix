@@ -129,6 +129,13 @@
             pkgs.mesa
           ];
 
+          # Rustup's libLLVM.so defines its own DT_RUNPATH ($ORIGIN/../lib), so ld.so
+          # ignores the executable's DT_RUNPATH/DT_RPATH when resolving libLLVM.so's
+          # DT_NEEDED (libz.so.1). Recording a direct DT_NEEDED on libz.so.1 loads it
+          # through the executable's own DT_RUNPATH at startup so ld.so deduplicates
+          # libLLVM.so's dependency by DT_SONAME without a global LD_LIBRARY_PATH.
+          zlibDirectLinkFlags = "-L ${lib.getLib pkgs.zlib}/lib --no-as-needed -lz --as-needed";
+
           fontsConf = self.packages.${system}.runtime-fonts-conf;
           icdArch = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "aarch64";
           lavapipeIcd = "${lib.getLib pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${icdArch}.json";
@@ -148,7 +155,7 @@
             VK_ICD_FILENAMES = lavapipeIcd;
             WGPU_BACKEND = "vulkan";
             GALLIUM_OVERRIDE_CPU_CAPS = "avx";
-            NIX_LDFLAGS = rpathFlags (desktopRpathLibs ++ gpuRpathLibs);
+            NIX_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags (desktopRpathLibs ++ gpuRpathLibs)}";
           };
 
           desktop = pkgs.mkShell {
@@ -159,7 +166,7 @@
               pkgs.fontconfig.bin
             ];
             buildInputs = desktopLibs;
-            WATERUI_NIX_RPATH_LDFLAGS = rpathFlags desktopRpathLibs;
+            WATERUI_NIX_RPATH_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags desktopRpathLibs}";
           };
 
           headless = pkgs.mkShell {
@@ -169,7 +176,7 @@
               pkgs.fontconfig.bin
             ];
             buildInputs = headlessLibs;
-            WATERUI_NIX_RPATH_LDFLAGS = rpathFlags headlessRpathLibs;
+            WATERUI_NIX_RPATH_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags headlessRpathLibs}";
           };
 
           minimal = pkgs.mkShell {
@@ -178,7 +185,7 @@
               pkgs.fontconfig.bin
             ];
             buildInputs = minimalLibs;
-            WATERUI_NIX_RPATH_LDFLAGS = rpathFlags minimalRpathLibs;
+            WATERUI_NIX_RPATH_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags minimalRpathLibs}";
           };
 
           gpu = pkgs.mkShell {
