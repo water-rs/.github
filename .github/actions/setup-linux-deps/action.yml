@@ -331,12 +331,30 @@ runs:
             pkg-config --exists fontconfig gbm egl
             ;;
         esac
+        for required_so in libz.so.1 libstdc++.so.6; do
+          found_so=0
+          for tok in ${NIX_LDFLAGS:-}; do
+            if [ -d "${tok}" ] && [ -e "${tok}/${required_so}" ]; then
+              found_so=1
+              break
+            fi
+          done
+          if [ "${found_so}" != "1" ]; then
+            echo "::error::${required_so} not found in NIX_LDFLAGS"
+            exit 1
+          fi
+        done
         if [ "${INPUT_GPU}" = "true" ]; then
           test -f "${VK_DRIVER_FILES}"
           test "${VK_ICD_FILENAMES}" = "${VK_DRIVER_FILES}"
           test "${WGPU_BACKEND}" = "vulkan"
           test "${GALLIUM_OVERRIDE_CPU_CAPS}" = "avx"
           pkg-config --exists vulkan
+          if sudo -n true >/dev/null 2>&1; then
+            sudo mkdir -p /etc/xdg/vulkan/icd.d
+            sudo ln -sf "${VK_DRIVER_FILES}" "/etc/xdg/vulkan/icd.d/$(basename "${VK_DRIVER_FILES}")"
+            test -L "/etc/xdg/vulkan/icd.d/$(basename "${VK_DRIVER_FILES}")"
+          fi
         fi
         if [ "${INPUT_RUNTIME_FONTS}" = "true" ]; then
           test -f "${FONTCONFIG_FILE}"

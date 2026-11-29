@@ -53,6 +53,8 @@
             pkgs.wayland
             pkgs.wayland-protocols
             pkgs.libxkbcommon
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           desktopRpathLibs = [
@@ -68,6 +70,8 @@
             pkgs.systemdLibs
             pkgs.fontconfig
             pkgs.gtk4
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           headlessLibs = [
@@ -79,6 +83,8 @@
             pkgs.libglvnd
             pkgs.wayland
             pkgs.libxkbcommon
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           headlessRpathLibs = [
@@ -90,6 +96,8 @@
             pkgs.libglvnd
             pkgs.wayland
             pkgs.libxkbcommon
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           minimalLibs = [
@@ -97,6 +105,8 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           minimalRpathLibs = [
@@ -104,6 +114,8 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.zlib
+            pkgs.stdenv.cc.cc.lib
           ];
 
           gpuLibs = [
