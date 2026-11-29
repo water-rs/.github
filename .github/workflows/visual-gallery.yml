@@ -113,55 +113,12 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache apt archives
-        id: apt-cache
-        uses: actions/cache@v4
+      - name: Setup Linux native dependencies and Lavapipe Vulkan driver
+        uses: water-rs/.github/.github/actions/setup-linux-deps@main
         with:
-          path: /var/cache/apt/archives/*.deb
-          key: visual-gallery-apt-v1-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install Linux Lavapipe Vulkan and native dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkgs=(
-            libfontconfig1-dev
-            libva-dev
-            libpipewire-0.3-dev
-            libegl-dev
-            libgbm-dev
-            libwayland-dev
-            libxkbcommon-dev
-            libvulkan-dev
-            mesa-vulkan-drivers
-            libvulkan1
-            spirv-tools
-            fonts-noto-core
-            fonts-noto-cjk
-          )
-          if [ "${{ steps.apt-cache.outputs.cache-hit }}" != "true" ] || \
-             ! sudo apt-get install -y --no-download "${pkgs[@]}"; then
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-            sudo apt-get update
-            sudo apt-get install -y "${pkgs[@]}"
-          fi
-          shopt -s nullglob
-          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
-          if [ "${#icds[@]}" -gt 0 ]; then
-            {
-              echo "VK_DRIVER_FILES=${icds[0]}"
-              echo "VK_ICD_FILENAMES=${icds[0]}"
-            } >> "$GITHUB_ENV"
-          else
-            echo "::error::Lavapipe ICD manifest not found under /usr/share/vulkan/icd.d/lvp_icd*.json"
-            exit 1
-          fi
-          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
-          # Mesa 26.0.8 on Ubuntu 26.04 (libllvm21) already caps lp_native_vector_width to 256
-          # but still passes +avx512* to LLVM, exposing ymm16-ymm31 on AVX-512 hosts where
-          # LLVM 21 miscompiles RAST_EDGE_TEST 4x4 diagonal stamps. `avx` clears only AVX-512
-          # while preserving AVX2, FMA, F16C, and 256-bit vectors (`u_cpu_detect.c`).
-          echo "GALLIUM_OVERRIDE_CPU_CAPS=avx" >> "$GITHUB_ENV"
+          profile: headless
+          gpu: "true"
+          runtime-fonts: "true"
 
       - uses: Swatinem/rust-cache@v2
         with:
