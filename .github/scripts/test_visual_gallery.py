@@ -141,9 +141,34 @@ class VisualGalleryTests(unittest.TestCase):
         visual_wf = wf_dir / "visual-gallery.yml"
         self.assertTrue(visual_wf.is_file(), f"missing {visual_wf}")
         for yml_path in sorted(wf_dir.glob("*.yml")):
-            parsed = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
+            text = yml_path.read_text(encoding="utf-8")
+            self.assertNotIn("apt-get", text, f"{yml_path} must not invoke apt-get")
+            parsed = yaml.safe_load(text)
             self.assertIsInstance(parsed, dict)
             self.assertIn("jobs", parsed)
+
+        visual_text = visual_wf.read_text(encoding="utf-8")
+        self.assertIn(
+            "water-rs/.github/.github/actions/setup-linux-deps@main",
+            visual_text,
+        )
+
+    def test_setup_linux_deps_action_and_flake_are_valid(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        self.assertTrue((repo_root / "flake.nix").is_file())
+        flake_lock = json.loads((repo_root / "flake.lock").read_text(encoding="utf-8"))
+        self.assertEqual(flake_lock.get("root"), "root")
+
+        action_path = repo_root / ".github" / "actions" / "setup-linux-deps" / "action.yml"
+        self.assertTrue(action_path.is_file(), f"missing {action_path}")
+        action_text = action_path.read_text(encoding="utf-8")
+        self.assertNotIn("apt-get", action_text)
+        parsed = yaml.safe_load(action_text)
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(parsed.get("runs", {}).get("using"), "composite")
+        inputs = parsed.get("inputs", {})
+        for key in ("profile", "gpu", "runtime-fonts", "extra"):
+            self.assertIn(key, inputs, f"missing setup-linux-deps input: {key}")
 
 
 if __name__ == "__main__":

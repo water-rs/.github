@@ -25,10 +25,30 @@ jobs:
       - name: Run visual gallery unit and workflow validation suite
         run: uv run .github/scripts/test_visual_gallery.py -v
 
+  nix-smoke:
+    name: Linux Native Dependencies Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Provision desktop profile with GPU, fonts, and all extras
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          profile: desktop
+          gpu: "true"
+          runtime-fonts: "true"
+          extra: "valgrind freetype libclang xvfb openssl libcxx"
+      - name: Verify headless and minimal flake devShells evaluate cleanly
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix print-dev-env --json "path:.#headless" >/dev/null
+          nix print-dev-env --json "path:.#minimal" >/dev/null
+
   result:
     name: CI result
     if: always()
-    needs: [test]
+    needs: [test, nix-smoke]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
