@@ -345,7 +345,7 @@ runs:
             command -v spirv-opt
             command -v fc-cache
             command -v fc-list
-            pkg-config --exists fontconfig libva libpipewire-0.3 gbm egl wayland-client xkbcommon
+            pkg-config --exists fontconfig libva libpipewire-0.3 gbm egl xcb wayland-client xkbcommon
             ;;
           minimal)
             command -v cc
