@@ -81,6 +81,7 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.libxcb
             pkgs.wayland
             pkgs.libxkbcommon
             pkgs.zlib
@@ -94,6 +95,7 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.libxcb
             pkgs.wayland
             pkgs.libxkbcommon
             pkgs.zlib
