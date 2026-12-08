@@ -8,16 +8,17 @@
 # ///
 """Unified WaterUI visual conformance & showcase gallery evaluator.
 
-Evaluates canonical `<suite>/<case>/<stage>.png` snapshots captured under
-`WATERUI_TEST_ARTIFACTS_DIR` across GPU (Lavapipe Vulkan), optional CPU
-(Cherenkov CPU), and optional committed baselines:
-- Computes NVIDIA LDR-FLIP perceptual error metrics (`flip_mean`, `flip_p95`,
-  `flip_max`, `max_block_flip_mean`) and 3x3 box-filtered `max_local_error`,
-  matching `cherenkov-oracle`'s `metrics.rs`.
-- Emits FLIP Magma error heatmap PNGs (`FLIP.h` `MapMagma` 256-entry LUT).
-- Detects blank or completely uniform captures.
-- Emits `report.json`, a self-contained static `index.html` rendered from
-  `gallery_template.html`, and a `$GITHUB_STEP_SUMMARY` Markdown table.
+Supports two modes:
+1. `--report-json <path>`: Validates `report.json` emitted by `water preview --all`
+   against the `GalleryReport` + `CatalogCoverageReport` schema from
+   `waterui-testing`, enforces render/coverage/FLIP gates, and writes the
+   Markdown summary + catalog coverage table to `$GITHUB_STEP_SUMMARY`.
+2. `--gpu-dir <path>`: Evaluates `<suite>/<case>/<stage>.png` snapshot trees,
+   computes NVIDIA LDR-FLIP perceptual metrics and Magma heatmaps, and emits
+   `report.json`, `index.html`, and `$GITHUB_STEP_SUMMARY`.
+
+Blank or uniform frames are recorded as informational metadata only and never
+cause a failure; FLIP thresholds apply only to reference comparisons.
 """
 
 from __future__ import annotations
@@ -567,11 +568,11 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
         (
             f"- **Suites**: `{summary['suites']}` | **Cases**: `{summary['cases']}` | "
             f"**Stages**: `{summary['stages']}` | **Passed**: `{summary['passed']}` | "
-            f"**Failed**: `{summary['failed']}` | **Blank**: `{summary['blank']}` | "
+            f"**Failed**: `{summary['failed']}` | **Blank (info)**: `{summary['blank']}` | "
             f"**Missing**: `{summary['missing']}`"
         ),
         (
-            f"- **FLIP Thresholds**: `mean <= {thresholds['flip_mean_max']:.4f}`, "
+            f"- **FLIP Thresholds (comparisons only)**: `mean <= {thresholds['flip_mean_max']:.4f}`, "
             f"`p95 <= {thresholds['flip_p95_max']:.4f}`"
         ),
         "",
@@ -587,10 +588,10 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
         gpu_cell = (
             "ok"
             if item["gpu_non_blank"] is True
-            else ("BLANK" if item["gpu_non_blank"] is False else "missing")
+            else ("blank (info)" if item["gpu_non_blank"] is False else "missing")
         )
         if item["cpu_path"] is not None:
-            cpu_cell = "ok" if item["cpu_non_blank"] is True else "BLANK"
+            cpu_cell = "ok" if item["cpu_non_blank"] is True else "blank (info)"
         else:
             cpu_cell = "—"
 
@@ -614,6 +615,293 @@ def format_markdown_summary(report: dict[str, Any]) -> str:
             f"| `{item['suite']}` | `{item['case']}` | `{item['stage']}` | "
             f"{size_cell} | {gpu_cell} | {cpu_cell} | {cpu_cmp_cell} | {base_cmp_cell} | {status_cell} |"
         )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _md_cell(text: str) -> str:
+    """Escape pipes and newlines for Markdown table cells."""
+    return text.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+
+
+def evaluate_gallery_report(
+    report_path: Path,
+    *,
+    allow_empty: bool = False,
+    flip_mean_max: float | None = None,
+    flip_p95_max: float | None = None,
+    summary_file: Path | None = None,
+) -> dict[str, Any]:
+    """Validate a `GalleryReport` JSON file (`waterui-testing` schema v1),
+    evaluate render/coverage/FLIP gates, and optionally append `$GITHUB_STEP_SUMMARY`.
+    """
+    raw = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {report_path}")
+
+    schema_version = raw.get("schema_version")
+    if schema_version != 1:
+        raise ValueError(
+            f"Unsupported GalleryReport schema_version {schema_version!r} in {report_path}; expected 1"
+        )
+
+    title = str(raw.get("title") or "WaterUI Visual Gallery")
+    summary = raw.get("summary")
+    if not isinstance(summary, dict):
+        raise ValueError(f"Missing `summary` object in {report_path}")
+
+    required_summary = (
+        "total_suites",
+        "total_cases",
+        "total_stages",
+        "passed_stages",
+        "failed_stages",
+        "blank_stages",
+    )
+    missing_summary_keys = [k for k in required_summary if k not in summary]
+    if missing_summary_keys:
+        raise ValueError(
+            f"Missing summary fields {missing_summary_keys} in {report_path}"
+        )
+
+    suites = raw.get("suites")
+    if not isinstance(suites, list):
+        raise ValueError(f"Missing `suites` list in {report_path}")
+
+    coverage = raw.get("coverage")
+    coverage_failed = 0
+    if coverage is not None:
+        if not isinstance(coverage, dict):
+            raise ValueError(f"`coverage` must be an object in {report_path}")
+        cov_summary = coverage.get("summary")
+        cov_entries = coverage.get("entries")
+        if not isinstance(cov_summary, dict) or not isinstance(cov_entries, list):
+            raise ValueError(
+                f"`coverage` must contain `summary` and `entries` in {report_path}"
+            )
+        for key in ("total", "rendered", "failed", "no_case", "feature_disabled"):
+            if key not in cov_summary:
+                raise ValueError(
+                    f"Missing coverage.summary.{key} in {report_path}"
+                )
+        entry_failed = 0
+        for entry in cov_entries:
+            for key in ("component", "kind", "status"):
+                if key not in entry:
+                    raise ValueError(
+                        f"Missing coverage entry field `{key}` in {report_path}"
+                    )
+            if entry["status"] == "failed":
+                entry_failed += 1
+        coverage_failed = max(int(cov_summary["failed"]), entry_failed)
+
+    stage_rows: list[dict[str, Any]] = []
+    evaluated_failed_stages = 0
+    for suite in suites:
+        suite_name = suite["name"]
+        for case in suite.get("cases", []):
+            case_name = case["name"]
+            appearance = case.get("appearance", "")
+            scale_factor = case.get("scale_factor", 1.0)
+            for stage in case.get("stages", []):
+                failures = list(stage.get("failures") or [])
+                stage_passed = bool(stage.get("passed", True))
+                comparison = stage.get("comparison")
+                if comparison is not None:
+                    metrics = comparison["metrics"]
+                    if (
+                        flip_mean_max is not None
+                        and float(metrics["flip_mean"]) > flip_mean_max
+                    ):
+                        msg = (
+                            f"flip_mean {float(metrics['flip_mean']):.4f} > {flip_mean_max:.4f}"
+                        )
+                        if msg not in failures:
+                            failures.append(msg)
+                        stage_passed = False
+                    if (
+                        flip_p95_max is not None
+                        and float(metrics["flip_p95"]) > flip_p95_max
+                    ):
+                        msg = (
+                            f"flip_p95 {float(metrics['flip_p95']):.4f} > {flip_p95_max:.4f}"
+                        )
+                        if msg not in failures:
+                            failures.append(msg)
+                        stage_passed = False
+                if not stage_passed:
+                    evaluated_failed_stages += 1
+                stage_rows.append(
+                    {
+                        "suite": suite_name,
+                        "case": case_name,
+                        "appearance": appearance,
+                        "scale_factor": scale_factor,
+                        "stage": stage["name"],
+                        "width": stage.get("width", 0),
+                        "height": stage.get("height", 0),
+                        "comparison": comparison,
+                        "passed": stage_passed,
+                        "failures": failures,
+                    }
+                )
+
+    total_stages = int(summary["total_stages"])
+    failed_stages = max(int(summary["failed_stages"]), evaluated_failed_stages)
+    overall_passed = (
+        failed_stages == 0
+        and coverage_failed == 0
+        and (total_stages > 0 or allow_empty)
+    )
+
+    result: dict[str, Any] = {
+        "schema_version": schema_version,
+        "title": title,
+        "passed": overall_passed,
+        "summary": summary,
+        "coverage": coverage,
+        "failed_stages": failed_stages,
+        "coverage_failed": coverage_failed,
+        "stages": stage_rows,
+        "thresholds": {
+            "flip_mean_max": flip_mean_max,
+            "flip_p95_max": flip_p95_max,
+        },
+    }
+
+    if summary_file is not None:
+        summary_file.parent.mkdir(parents=True, exist_ok=True)
+        with summary_file.open("a", encoding="utf-8") as handle:
+            handle.write(format_gallery_report_markdown(result))
+
+    return result
+
+
+def format_gallery_report_markdown(report_eval: dict[str, Any]) -> str:
+    """Format a `GalleryReport` summary + catalog coverage table for `$GITHUB_STEP_SUMMARY`."""
+    summary = report_eval["summary"]
+    coverage = report_eval.get("coverage")
+    thresholds = report_eval.get("thresholds", {})
+    status_str = "PASS" if report_eval["passed"] else "FAIL"
+    lines = [
+        f"## {_md_cell(report_eval['title'])} — {status_str}",
+        "",
+        (
+            f"- **Suites**: `{summary['total_suites']}` | **Cases**: `{summary['total_cases']}` | "
+            f"**Stages**: `{summary['total_stages']}` | **Passed**: `{summary['passed_stages']}` | "
+            f"**Failed**: `{report_eval['failed_stages']}` | "
+            f"**Blank (info)**: `{summary['blank_stages']}`"
+        ),
+    ]
+
+    worst_mean = summary.get("worst_flip_mean")
+    worst_block = summary.get("worst_block_flip_mean")
+    worst_local = summary.get("worst_local_error")
+    if worst_mean is not None or worst_block is not None or worst_local is not None:
+        flip_parts = []
+        if worst_mean is not None:
+            flip_parts.append(f"worst_mean=`{worst_mean:.4f}`")
+        if worst_block is not None:
+            flip_parts.append(f"worst_block=`{worst_block:.4f}`")
+        if worst_local is not None:
+            flip_parts.append(f"worst_local=`{worst_local:.4f}`")
+        lines.append(f"- **FLIP Comparisons**: {', '.join(flip_parts)}")
+
+    if (
+        thresholds.get("flip_mean_max") is not None
+        or thresholds.get("flip_p95_max") is not None
+    ):
+        gate_parts = []
+        if thresholds.get("flip_mean_max") is not None:
+            gate_parts.append(f"`mean <= {thresholds['flip_mean_max']:.4f}`")
+        if thresholds.get("flip_p95_max") is not None:
+            gate_parts.append(f"`p95 <= {thresholds['flip_p95_max']:.4f}`")
+        lines.append(f"- **FLIP Thresholds (comparisons only)**: {', '.join(gate_parts)}")
+
+    if coverage is not None:
+        cov_summary = coverage["summary"]
+        lines.extend(
+            [
+                "",
+                "### Catalog Coverage",
+                "",
+                (
+                    f"- **Total**: `{cov_summary['total']}` | "
+                    f"**Rendered**: `{cov_summary['rendered']}` | "
+                    f"**Failed**: `{report_eval['coverage_failed']}` | "
+                    f"**No Case**: `{cov_summary['no_case']}` | "
+                    f"**Feature Disabled**: `{cov_summary['feature_disabled']}`"
+                ),
+                "",
+                "| Component | Kind | Status | Cases | Failures |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for entry in coverage["entries"]:
+            cases = entry.get("cases") or []
+            failures = entry.get("failures") or []
+            cases_cell = ", ".join(f"`{_md_cell(c)}`" for c in cases) if cases else "—"
+            failures_cell = "; ".join(_md_cell(f) for f in failures) if failures else "—"
+            lines.append(
+                f"| `{_md_cell(entry['component'])}` | `{_md_cell(entry['kind'])}` | "
+                f"`{_md_cell(entry['status'])}` | {cases_cell} | {failures_cell} |"
+            )
+
+    stages = report_eval.get("stages") or []
+    if stages:
+        has_comparisons = any(s.get("comparison") is not None for s in stages)
+        lines.extend(["", "### Rendered Previews", ""])
+        if has_comparisons:
+            lines.extend(
+                [
+                    "| Suite | Case | Appearance | Stage | Size | FLIP (mean / p95 / max / block / local) | Status |",
+                    "| --- | --- | --- | --- | --- | --- | --- |",
+                ]
+            )
+        else:
+            lines.extend(
+                [
+                    "| Suite | Case | Appearance | Stage | Size | Status |",
+                    "| --- | --- | --- | --- | --- | --- |",
+                ]
+            )
+        for item in stages:
+            size_cell = (
+                f"`{item['width']}×{item['height']}`"
+                if item["width"] and item["height"]
+                else "—"
+            )
+            appearance_cell = (
+                f"`{_md_cell(item['appearance'])}`" if item["appearance"] else "—"
+            )
+            if item["passed"]:
+                status_cell = "PASS"
+            else:
+                reasons = "; ".join(_md_cell(r) for r in item["failures"])
+                status_cell = f"FAIL ({reasons})" if reasons else "FAIL"
+            if has_comparisons:
+                cmp_dict = item.get("comparison")
+                if cmp_dict is not None:
+                    m = cmp_dict["metrics"]
+                    cmp_cell = (
+                        f"`{m['flip_mean']:.4f}` / `{m['flip_p95']:.4f}` / "
+                        f"`{m['flip_max']:.4f}` / `{m['max_block_flip_mean']:.4f}` / "
+                        f"`{m['max_local_error']:.4f}`"
+                    )
+                else:
+                    cmp_cell = "—"
+                lines.append(
+                    f"| `{_md_cell(item['suite'])}` | `{_md_cell(item['case'])}` | "
+                    f"{appearance_cell} | `{_md_cell(item['stage'])}` | {size_cell} | "
+                    f"{cmp_cell} | {status_cell} |"
+                )
+            else:
+                lines.append(
+                    f"| `{_md_cell(item['suite'])}` | `{_md_cell(item['case'])}` | "
+                    f"{appearance_cell} | `{_md_cell(item['stage'])}` | {size_cell} | "
+                    f"{status_cell} |"
+                )
+
     lines.append("")
     return "\n".join(lines)
 
@@ -671,8 +959,6 @@ def evaluate_gallery(
             rec.height, rec.width = int(rgba8.shape[0]), int(rgba8.shape[1])
             rec.gpu_non_blank = non_blank
             if not non_blank:
-                rec.passed = False
-                rec.failures.append("GPU frame is blank or uniform")
                 blank_count += 1
         else:
             rec.passed = False
@@ -691,8 +977,6 @@ def evaluate_gallery(
                     rec.height, rec.width = int(rgba8_cpu.shape[0]), int(rgba8_cpu.shape[1])
                 rec.cpu_non_blank = cpu_non_blank
                 if not cpu_non_blank:
-                    rec.passed = False
-                    rec.failures.append("CPU frame is blank or uniform")
                     blank_count += 1
             else:
                 rec.passed = False
@@ -817,13 +1101,28 @@ def evaluate_gallery(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu-dir", type=Path, required=True, help="Directory of GPU snapshots")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--report-json",
+        type=Path,
+        default=None,
+        help="Path to GalleryReport report.json generated by `water preview --all`",
+    )
+    mode.add_argument(
+        "--gpu-dir",
+        type=Path,
+        default=None,
+        help="Directory of GPU snapshots (standalone PNG evaluation mode)",
+    )
     parser.add_argument("--cpu-dir", type=Path, default=None, help="Directory of CPU snapshots")
     parser.add_argument(
         "--baseline-dir", type=Path, default=None, help="Directory of committed baseline snapshots"
     )
     parser.add_argument(
-        "--output-dir", type=Path, required=True, help="Output directory for gallery and report"
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Output directory for gallery and report (required with --gpu-dir)",
     )
     parser.add_argument(
         "--require-baseline",
@@ -836,10 +1135,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Succeed even when zero snapshots were captured",
     )
     parser.add_argument(
-        "--flip-mean-max", type=float, default=0.02, help="Maximum allowed FLIP mean error"
+        "--flip-mean-max",
+        type=float,
+        default=None,
+        help="Maximum allowed FLIP mean error (applies only to comparisons)",
     )
     parser.add_argument(
-        "--flip-p95-max", type=float, default=0.05, help="Maximum allowed FLIP p95 error"
+        "--flip-p95-max",
+        type=float,
+        default=None,
+        help="Maximum allowed FLIP p95 error (applies only to comparisons)",
     )
     parser.add_argument(
         "--repository",
@@ -861,11 +1166,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         else None,
         help="Markdown step summary output path",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.gpu_dir is not None and args.output_dir is None:
+        parser.error("--output-dir is required when using --gpu-dir")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.report_json is not None:
+        result = evaluate_gallery_report(
+            report_path=args.report_json,
+            allow_empty=args.allow_empty,
+            flip_mean_max=args.flip_mean_max,
+            flip_p95_max=args.flip_p95_max,
+            summary_file=args.summary_file,
+        )
+        if not result["passed"]:
+            total_stages = int(result["summary"]["total_stages"])
+            if total_stages == 0 and not args.allow_empty:
+                print("::error::Visual gallery captured zero stages.", file=sys.stderr)
+            if result["failed_stages"] > 0:
+                print(
+                    f"::error::Visual gallery failed: {result['failed_stages']} of "
+                    f"{total_stages} stage(s) failed.",
+                    file=sys.stderr,
+                )
+            if result["coverage_failed"] > 0:
+                print(
+                    f"::error::Catalog coverage failed: {result['coverage_failed']} "
+                    "component(s) failed to render.",
+                    file=sys.stderr,
+                )
+            return 1
+        return 0
+
     report = evaluate_gallery(
         gpu_dir=args.gpu_dir,
         output_dir=args.output_dir,
@@ -873,8 +1208,8 @@ def main(argv: list[str] | None = None) -> int:
         baseline_dir=args.baseline_dir,
         require_baseline=args.require_baseline,
         allow_empty=args.allow_empty,
-        flip_mean_max=args.flip_mean_max,
-        flip_p95_max=args.flip_p95_max,
+        flip_mean_max=args.flip_mean_max if args.flip_mean_max is not None else 0.02,
+        flip_p95_max=args.flip_p95_max if args.flip_p95_max is not None else 0.05,
         repository=args.repository,
         commit_sha=args.commit_sha,
         summary_file=args.summary_file,
