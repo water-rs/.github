@@ -3,51 +3,66 @@ name: Visual Gallery
 on:
   workflow_call:
     inputs:
-      packages:
-        description: Cargo package flags (e.g. "-p hydrolysis-m3"; empty defaults to "--workspace")
+      backend:
+        description: Rendering backend passed to water preview --all --backend (e.g. hydrolysis, apple, gtk4, winui, tui)
         required: false
         type: string
         default: ""
-      nextest-args:
-        description: Extra cargo nextest run arguments or filtersets
+      platform:
+        description: Target platform passed to water preview --all --platform (e.g. linux, macos, ios, windows)
         required: false
         type: string
         default: ""
-      gpu-features:
-        description: Cargo feature flags for the Lavapipe Vulkan render pass
+      runs-on:
+        description: Optional GitHub Actions runner override (defaults from platform)
         required: false
         type: string
         default: ""
-      cpu-features:
-        description: Cargo feature flags for the optional Cherenkov CPU render pass
+      theme:
+        description: Optional Hydrolysis theme passed to water preview --all --theme (material3 or glass)
         required: false
         type: string
         default: ""
-      baseline-dir:
-        description: Optional repo-relative path to committed baseline PNGs (<suite>/<case>/<stage>.png)
+      reference:
+        description: Optional reference backend passed to water preview --all --reference for FLIP comparisons
         required: false
         type: string
         default: ""
-      require-baseline:
-        description: Fail when a captured stage has no matching baseline PNG in baseline-dir
+      path:
+        description: Optional crate or workspace directory passed to water preview --all --path
         required: false
-        type: boolean
-        default: false
-      allow-empty:
-        description: Succeed even when zero snapshot PNGs are captured
+        type: string
+        default: ""
+      working-directory:
+        description: Working directory inside the caller repository
         required: false
-        type: boolean
-        default: false
+        type: string
+        default: "."
+      frame:
+        description: Optional logical frame size WIDTHxHEIGHT passed to water preview --all --frame
+        required: false
+        type: string
+        default: ""
+      scale:
+        description: Optional display scale factor passed to water preview --all --scale
+        required: false
+        type: string
+        default: ""
       flip-mean-max:
-        description: Maximum allowed FLIP mean error (0.0..=1.0)
+        description: Optional maximum allowed FLIP mean error (0.0..=1.0; applies only with reference)
         required: false
         type: string
-        default: "0.02"
+        default: ""
       flip-p95-max:
-        description: Maximum allowed FLIP 95th-percentile error (0.0..=1.0)
+        description: Optional maximum allowed FLIP 95th-percentile error (0.0..=1.0; applies only with reference)
         required: false
         type: string
-        default: "0.05"
+        default: ""
+      allow-empty:
+        description: Succeed even when zero preview stages are captured
+        required: false
+        type: boolean
+        default: false
       artifact-name:
         description: Uploaded gallery artifact name
         required: false
@@ -58,11 +73,21 @@ on:
         required: false
         type: number
         default: 14
-      working-directory:
-        description: Working directory inside the caller repository
+      water-version:
+        description: Optional water CLI release version or tag (e.g. cli/v0.6.1, 0.6.1, cli-latest)
         required: false
         type: string
-        default: "."
+        default: ""
+      water-artifact:
+        description: Optional water CLI workflow artifact name (e.g. water-cli-Linux-X64, water-cli-linux-x64, water-cli-macOS-ARM64, water-cli-Windows-X64)
+        required: false
+        type: string
+        default: ""
+      water-path:
+        description: Optional local path to the water CLI crate inside the repository (builds from source only when set)
+        required: false
+        type: string
+        default: ""
       ref:
         description: Caller commit or ref to check out (defaults to caller HEAD)
         required: false
@@ -73,9 +98,14 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      water_cli_token:
+        description: Optional GitHub token with actions:read on water-rs/waterui for cross-repo CI artifact downloads
+        required: false
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -87,8 +117,8 @@ env:
 
 jobs:
   gallery:
-    name: Visual Gallery (Lavapipe + CPU)
-    runs-on: ubuntu-latest
+    name: Visual Gallery (${{ inputs.platform || inputs.runs-on || 'linux' }}${{ inputs.backend != '' && format(' / {0}', inputs.backend) || '' }})
+    runs-on: ${{ inputs.runs-on != '' && inputs.runs-on || ((inputs.platform == 'macos' || inputs.platform == 'ios') && 'macos-latest' || (inputs.platform == 'windows' && 'windows-latest' || 'ubuntu-latest')) }}
     timeout-minutes: 45
     steps:
       - name: Stage visual gallery tooling
@@ -111,14 +141,29 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
+      - name: Configure MSVC toolchain on Windows
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.platform == 'ios' && 'aarch64-apple-ios-sim' || '' }}
 
       - name: Setup Linux native dependencies and Lavapipe Vulkan driver
+        if: runner.os == 'Linux'
         uses: water-rs/.github/.github/actions/setup-linux-deps@main
         with:
-          profile: headless
+          profile: ${{ inputs.backend == 'gtk4' && 'desktop' || 'headless' }}
           gpu: "true"
           runtime-fonts: "true"
+          extra: ${{ inputs.backend == 'gtk4' && 'xvfb' || '' }}
+
+      - name: Install DirectX Shader Compiler on Windows
+        if: runner.os == 'Windows'
+        uses: tracel-ai/github-actions/install-dxc@295f2fdbae5271f4f8ad56d634e4ff6a95daafc8
+        with:
+          dxc-release: v1.8.2505.1
+          dxc-filename: dxc_2025_07_14.zip
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -126,62 +171,34 @@ jobs:
 
       - uses: astral-sh/setup-uv@v6
 
-      - name: Locate the Hydrolysis test-font script
-        id: test-fonts
-        working-directory: ${{ inputs.working-directory }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          script="$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "hydrolysis") | .manifest_path | sub("Cargo.toml$"; "test-fonts/install.py")' | head -n 1)"
-          if [ -n "$script" ] && [ -f "$script" ]; then
-            {
-              echo "found=true"
-              echo "script=$script"
-              echo "dir=$(dirname "$script")"
-              echo "hash=$(uv run --no-project python -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$script")"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Restore cached Hydrolysis test fonts
-        if: steps.test-fonts.outputs.found == 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.test-fonts.outputs.dir }}/*.ttf
-            ${{ steps.test-fonts.outputs.dir }}/*.otf
-          key: test-fonts-v1-${{ runner.os }}-${{ steps.test-fonts.outputs.hash }}
-
-      - name: Install Hydrolysis test fonts
-        if: steps.test-fonts.outputs.found == 'true'
+      - name: Check for STIX Two Math font requirement
+        id: stix-font
+        if: runner.os == 'Linux'
         working-directory: ${{ inputs.working-directory }}
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: uv run "${{ steps.test-fonts.outputs.script }}"
-
-      - name: Check for STIX Two Math font requirement
-        id: stix-font
-        working-directory: ${{ inputs.working-directory }}
-        shell: bash
+          CRATE_PATH: ${{ inputs.path }}
         run: |
           set -euo pipefail
-          if cargo metadata --format-version 1 --locked | jq -e '[.packages[].metadata.waterui.assets.font[]? | .name == "STIX Two Math"] | any' >/dev/null; then
+          meta_args=(--format-version 1 --locked)
+          if [ -n "$CRATE_PATH" ] && [ -f "${CRATE_PATH}/Cargo.toml" ]; then
+            meta_args+=(--manifest-path "${CRATE_PATH}/Cargo.toml")
+          fi
+          if cargo metadata "${meta_args[@]}" | jq -e '[.packages[].metadata.waterui.assets.font[]? | .name == "STIX Two Math"] | any' >/dev/null; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
           else
             echo "needed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Restore cached STIX Two Math font
-        if: steps.stix-font.outputs.needed == 'true'
+        if: runner.os == 'Linux' && steps.stix-font.outputs.needed == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.local/share/fonts/STIXTwoMath-Regular.otf
           key: stix-two-math-v1-${{ runner.os }}-3a5f3f26
 
       - name: Install STIX Two Math font
-        if: steps.stix-font.outputs.needed == 'true'
+        if: runner.os == 'Linux' && steps.stix-font.outputs.needed == 'true'
         shell: bash
         env:
           STIX_URL: https://github.com/stipub/stixfonts/raw/744a22a4dd626cd14d75728aef34fc8ad7c85db0/fonts/static_otf/STIXTwoMath-Regular.otf
@@ -198,113 +215,248 @@ jobs:
           fc-cache -f
           fc-list | grep -i 'STIX Two Math'
 
-      - uses: taiki-e/install-action@nextest
+      - name: Build water CLI from explicit local path
+        if: inputs.water-path != ''
+        working-directory: ${{ inputs.working-directory }}
+        shell: bash
+        env:
+          WATER_PATH: ${{ inputs.water-path }}
+        run: |
+          set -euo pipefail
+          if [ -d "$WATER_PATH" ]; then
+            cli_path="$WATER_PATH"
+          elif [ -d "${GITHUB_WORKSPACE}/${WATER_PATH}" ]; then
+            cli_path="${GITHUB_WORKSPACE}/${WATER_PATH}"
+          else
+            echo "::error::water-path '${WATER_PATH}' does not exist"
+            exit 1
+          fi
+          rm -rf "${RUNNER_TEMP}/water-cli" "${RUNNER_TEMP}/water-cli-install"
+          cargo install --locked --path "$cli_path" --root "${RUNNER_TEMP}/water-cli-install"
+          mkdir -p "${RUNNER_TEMP}/water-cli"
+          cp "${RUNNER_TEMP}/water-cli-install/bin/water"* "${RUNNER_TEMP}/water-cli/"
+          rm -rf "${RUNNER_TEMP}/water-cli-install"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cygpath -w "${RUNNER_TEMP}/water-cli" >> "$GITHUB_PATH"
+          else
+            chmod +x "${RUNNER_TEMP}/water-cli/water"
+            echo "${RUNNER_TEMP}/water-cli" >> "$GITHUB_PATH"
+          fi
+          "${RUNNER_TEMP}/water-cli/water" --version
 
-      - name: Render visual suite on Lavapipe (Vulkan GPU)
-        id: gpu-pass
+      - name: Download water CLI artifact from current run
+        if: inputs.water-path == '' && inputs.water-artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.water-artifact }}
+          path: ${{ runner.temp }}/water-cli
+
+      - name: Install water CLI from CI release or build artifact
+        if: inputs.water-path == ''
+        shell: bash
+        env:
+          WATER_VERSION: ${{ inputs.water-version }}
+          WATER_ARTIFACT: ${{ inputs.water-artifact }}
+          GH_TOKEN: ${{ secrets.water_cli_token || github.token }}
+          HAS_CROSS_REPO_TOKEN: ${{ secrets.water_cli_token != '' || github.repository == 'water-rs/waterui' }}
+        run: |
+          set -euo pipefail
+          cli_dir="${RUNNER_TEMP}/water-cli"
+          mkdir -p "$cli_dir"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cli_bin="${cli_dir}/water.exe"
+          else
+            cli_bin="${cli_dir}/water"
+          fi
+
+          download_ci_artifact() {
+            local artifact_name="$1"
+            local run_id
+            run_id="$(gh api "repos/water-rs/waterui/actions/artifacts?name=${artifact_name}&per_page=30" \
+              --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.repository_id == .workflow_run.head_repository_id)] | sort_by(.created_at) | reverse | .[0].workflow_run.id // empty' 2>/dev/null || true)"
+            if [ -z "$run_id" ]; then
+              return 1
+            fi
+            echo "Downloading ${artifact_name} from water-rs/waterui main run ${run_id}"
+            gh run download "$run_id" -R "water-rs/waterui" -n "$artifact_name" -D "$cli_dir"
+          }
+
+          install_release_tag() {
+            local tag="$1"
+            local base_url="https://github.com/water-rs/waterui/releases/download/${tag}"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              local installer="${RUNNER_TEMP}/waterui-cli-installer.ps1"
+              curl --proto '=https' --tlsv1.2 -fsSL \
+                --connect-timeout 30 --retry 8 --retry-delay 10 --retry-all-errors \
+                "${base_url}/waterui-cli-installer.ps1" -o "$installer"
+              local win_cli_dir win_installer
+              win_cli_dir="$(cygpath -w "$cli_dir")"
+              win_installer="$(cygpath -w "$installer")"
+              WATERUI_CLI_UNMANAGED_INSTALL="$win_cli_dir" \
+              WATERUI_CLI_NO_MODIFY_PATH=1 \
+                pwsh -NoProfile -ExecutionPolicy Bypass -File "$win_installer"
+              rm -f "$installer"
+            else
+              local installer="${RUNNER_TEMP}/waterui-cli-installer.sh"
+              curl --proto '=https' --tlsv1.2 -fsSL \
+                --connect-timeout 30 --retry 8 --retry-delay 10 --retry-all-errors \
+                "${base_url}/waterui-cli-installer.sh" -o "$installer"
+              WATERUI_CLI_UNMANAGED_INSTALL="$cli_dir" \
+              WATERUI_CLI_NO_MODIFY_PATH=1 \
+                sh "$installer"
+              rm -f "$installer"
+            fi
+          }
+
+          resolve_release_tag() {
+            local ver="$1"
+            case "$ver" in
+              cli-latest|cli/v*) echo "$ver" ;;
+              v*) echo "cli/${ver}" ;;
+              *) echo "cli/v${ver}" ;;
+            esac
+          }
+
+          default_ci_artifacts() {
+            echo "water-cli-${RUNNER_OS}-${RUNNER_ARCH}"
+            if [ "$RUNNER_OS" = "Linux" ] && [ "$RUNNER_ARCH" = "X64" ]; then
+              echo "water-cli-linux-x64"
+            fi
+          }
+
+          if [ ! -f "$cli_bin" ]; then
+            if [ -n "$WATER_ARTIFACT" ]; then
+              download_ci_artifact "$WATER_ARTIFACT" || {
+                echo "::error::Failed to download water CLI artifact '${WATER_ARTIFACT}' from water-rs/waterui"
+                exit 1
+              }
+            elif [ -n "$WATER_VERSION" ]; then
+              tag="$(resolve_release_tag "$WATER_VERSION")"
+              install_release_tag "$tag"
+            elif [ "$HAS_CROSS_REPO_TOKEN" = "true" ]; then
+              downloaded=false
+              for candidate in $(default_ci_artifacts); do
+                if download_ci_artifact "$candidate"; then
+                  downloaded=true
+                  break
+                fi
+              done
+              if [ "$downloaded" != "true" ]; then
+                install_release_tag "cli-latest"
+              fi
+            else
+              if ! install_release_tag "cli-latest"; then
+                for candidate in $(default_ci_artifacts); do
+                  if download_ci_artifact "$candidate"; then
+                    break
+                  fi
+                done
+              fi
+            fi
+          fi
+
+          if [ ! -f "$cli_bin" ]; then
+            echo "::error::water CLI binary not found at ${cli_bin}; pass water-version, water-artifact, or water-path"
+            exit 1
+          fi
+
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cygpath -w "$cli_dir" >> "$GITHUB_PATH"
+          else
+            chmod +x "$cli_bin"
+            echo "$cli_dir" >> "$GITHUB_PATH"
+          fi
+          "$cli_bin" --version
+
+      - name: Render visual gallery with water preview --all
+        id: preview-all
         continue-on-error: true
         working-directory: ${{ inputs.working-directory }}
         shell: bash
         env:
-          WATERUI_TEST_ARTIFACTS_DIR: ${{ runner.temp }}/visual-gallery/gpu
-          PACKAGES: ${{ inputs.packages }}
-          GPU_FEATURES: ${{ inputs.gpu-features }}
-          NEXTEST_ARGS: ${{ inputs.nextest-args }}
+          GALLERY_DIR: ${{ runner.temp }}/visual-gallery
+          BACKEND: ${{ inputs.backend }}
+          PLATFORM: ${{ inputs.platform }}
+          THEME: ${{ inputs.theme }}
+          REFERENCE: ${{ inputs.reference }}
+          CRATE_PATH: ${{ inputs.path }}
+          FRAME: ${{ inputs.frame }}
+          SCALE: ${{ inputs.scale }}
+          FLIP_MEAN_MAX: ${{ inputs.flip-mean-max }}
+          FLIP_P95_MAX: ${{ inputs.flip-p95-max }}
         run: |
           set -euo pipefail
-          mkdir -p "$WATERUI_TEST_ARTIFACTS_DIR"
-          shlex_split() {
-            python3 -c 'import shlex, sys; [sys.stdout.buffer.write(a.encode() + b"\0") for a in shlex.split(sys.argv[1])]' "$1"
-          }
-          cmd=(cargo nextest run --locked)
-          if [ -f .config/nextest.toml ] && grep -q '^\[profile\.ci\]' .config/nextest.toml; then
-            cmd+=(--profile ci)
+          rm -rf "$GALLERY_DIR"
+          mkdir -p "$GALLERY_DIR"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export WATER_HYDROLYSIS_FORCE_SOFTWARE_GPU_ADAPTER=1
           fi
-          if [ -n "$PACKAGES" ]; then
-            mapfile -d '' -t pkg_args < <(shlex_split "$PACKAGES")
-            cmd+=("${pkg_args[@]}")
-          else
-            cmd+=(--workspace)
-          fi
-          if [ -n "$GPU_FEATURES" ]; then
-            mapfile -d '' -t feat_args < <(shlex_split "$GPU_FEATURES")
-            cmd+=("${feat_args[@]}")
-          fi
-          if [ -n "$NEXTEST_ARGS" ]; then
-            mapfile -d '' -t extra_args < <(shlex_split "$NEXTEST_ARGS")
-            cmd+=("${extra_args[@]}")
-          fi
-          "${cmd[@]}"
 
-      - name: Render visual suite on Cherenkov CPU
-        id: cpu-pass
-        if: inputs.cpu-features != ''
-        continue-on-error: true
-        working-directory: ${{ inputs.working-directory }}
-        shell: bash
-        env:
-          WATERUI_TEST_ARTIFACTS_DIR: ${{ runner.temp }}/visual-gallery/cpu
-          PACKAGES: ${{ inputs.packages }}
-          CPU_FEATURES: ${{ inputs.cpu-features }}
-          NEXTEST_ARGS: ${{ inputs.nextest-args }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$WATERUI_TEST_ARTIFACTS_DIR"
-          shlex_split() {
-            python3 -c 'import shlex, sys; [sys.stdout.buffer.write(a.encode() + b"\0") for a in shlex.split(sys.argv[1])]' "$1"
-          }
-          cmd=(cargo nextest run --locked)
-          if [ -f .config/nextest.toml ] && grep -q '^\[profile\.ci\]' .config/nextest.toml; then
-            cmd+=(--profile ci)
+          cmd=(water preview --all --output-dir "$GALLERY_DIR")
+          if [ -n "$BACKEND" ]; then
+            cmd+=(--backend "$BACKEND")
           fi
-          if [ -n "$PACKAGES" ]; then
-            mapfile -d '' -t pkg_args < <(shlex_split "$PACKAGES")
-            cmd+=("${pkg_args[@]}")
-          else
-            cmd+=(--workspace)
+          if [ -n "$PLATFORM" ]; then
+            cmd+=(--platform "$PLATFORM")
           fi
-          mapfile -d '' -t feat_args < <(shlex_split "$CPU_FEATURES")
-          cmd+=("${feat_args[@]}")
-          if [ -n "$NEXTEST_ARGS" ]; then
-            mapfile -d '' -t extra_args < <(shlex_split "$NEXTEST_ARGS")
-            cmd+=("${extra_args[@]}")
+          if [ -n "$THEME" ]; then
+            cmd+=(--theme "$THEME")
           fi
-          "${cmd[@]}"
+          if [ -n "$REFERENCE" ]; then
+            cmd+=(--reference "$REFERENCE")
+            if [ -n "$FLIP_MEAN_MAX" ]; then
+              cmd+=(--flip-mean-max "$FLIP_MEAN_MAX")
+            fi
+            if [ -n "$FLIP_P95_MAX" ]; then
+              cmd+=(--flip-p95-max "$FLIP_P95_MAX")
+            fi
+          fi
+          if [ -n "$CRATE_PATH" ]; then
+            cmd+=(--path "$CRATE_PATH")
+          fi
+          if [ -n "$FRAME" ]; then
+            cmd+=(--frame "$FRAME")
+          fi
+          if [ -n "$SCALE" ]; then
+            cmd+=(--scale "$SCALE")
+          fi
 
-      - name: Evaluate FLIP diffs, magma heatmaps, and generate HTML gallery
+          if [ "$RUNNER_OS" = "Linux" ] && [ "$BACKEND" = "gtk4" ] && [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
+
+      - name: Evaluate report.json and write job summary
         id: evaluate
-        if: ${{ !cancelled() && steps.gpu-pass.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.preview-all.outcome != 'skipped' }}
         continue-on-error: true
-        working-directory: ${{ inputs.working-directory }}
         shell: bash
         env:
-          BASELINE_DIR: ${{ inputs.baseline-dir }}
-          CPU_ENABLED: ${{ inputs.cpu-features != '' }}
-          REQUIRE_BASELINE: ${{ inputs.require-baseline }}
+          GALLERY_DIR: ${{ runner.temp }}/visual-gallery
+          REFERENCE: ${{ inputs.reference }}
           ALLOW_EMPTY: ${{ inputs.allow-empty }}
           FLIP_MEAN_MAX: ${{ inputs.flip-mean-max }}
           FLIP_P95_MAX: ${{ inputs.flip-p95-max }}
         run: |
           set -euo pipefail
-          args=(
-            --gpu-dir "${RUNNER_TEMP}/visual-gallery/gpu"
-            --output-dir "${RUNNER_TEMP}/visual-gallery"
-            --flip-mean-max "$FLIP_MEAN_MAX"
-            --flip-p95-max "$FLIP_P95_MAX"
-            --repository "${GITHUB_REPOSITORY}"
-            --commit-sha "${GITHUB_SHA}"
-          )
-          if [ "$CPU_ENABLED" = "true" ]; then
-            args+=(--cpu-dir "${RUNNER_TEMP}/visual-gallery/cpu")
+          report_json="${GALLERY_DIR}/report.json"
+          if [ ! -f "$report_json" ]; then
+            echo "::error::Expected report.json at ${report_json}"
+            exit 1
           fi
-          if [ -n "$BASELINE_DIR" ]; then
-            args+=(--baseline-dir "$BASELINE_DIR")
-          fi
-          if [ "$REQUIRE_BASELINE" = "true" ]; then
-            args+=(--require-baseline)
-          fi
+          args=(--report-json "$report_json")
           if [ "$ALLOW_EMPTY" = "true" ]; then
             args+=(--allow-empty)
+          fi
+          if [ -n "$REFERENCE" ]; then
+            if [ -n "$FLIP_MEAN_MAX" ]; then
+              args+=(--flip-mean-max "$FLIP_MEAN_MAX")
+            fi
+            if [ -n "$FLIP_P95_MAX" ]; then
+              args+=(--flip-p95-max "$FLIP_P95_MAX")
+            fi
           fi
           uv run "${RUNNER_TEMP}/water-rs-visual-gallery-tools/visual_gallery.py" "${args[@]}"
 
@@ -317,26 +469,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ inputs.retention-days }}
 
-      - name: Enforce render and FLIP conformance status
+      - name: Enforce preview and gallery status
         if: always()
         shell: bash
         env:
-          GPU_OUTCOME: ${{ steps.gpu-pass.outcome }}
-          CPU_OUTCOME: ${{ steps.cpu-pass.outcome }}
+          PREVIEW_OUTCOME: ${{ steps.preview-all.outcome }}
           EVAL_OUTCOME: ${{ steps.evaluate.outcome }}
         run: |
           set -euo pipefail
           failed=0
-          if [ "$GPU_OUTCOME" != "success" ]; then
-            echo "::error::Lavapipe GPU render pass failed (outcome: $GPU_OUTCOME)"
-            failed=1
-          fi
-          if [ -n "$CPU_OUTCOME" ] && [ "$CPU_OUTCOME" != "skipped" ] && [ "$CPU_OUTCOME" != "success" ]; then
-            echo "::error::Cherenkov CPU render pass failed (outcome: $CPU_OUTCOME)"
+          if [ "$PREVIEW_OUTCOME" != "success" ]; then
+            echo "::error::water preview --all failed (outcome: $PREVIEW_OUTCOME)"
             failed=1
           fi
           if [ "$EVAL_OUTCOME" != "success" ]; then
-            echo "::error::Visual gallery FLIP/completeness evaluation failed (outcome: $EVAL_OUTCOME)"
+            echo "::error::Visual gallery evaluation failed (outcome: $EVAL_OUTCOME)"
             failed=1
           fi
           exit "$failed"
