@@ -119,7 +119,7 @@ jobs:
   gallery:
     name: Visual Gallery (${{ inputs.platform || inputs.runs-on || 'linux' }}${{ inputs.backend != '' && format(' / {0}', inputs.backend) || '' }})
     runs-on: ${{ inputs.runs-on != '' && inputs.runs-on || ((inputs.platform == 'macos' || inputs.platform == 'ios') && 'macos-latest' || (inputs.platform == 'windows' && 'windows-latest' || 'ubuntu-latest')) }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - name: Stage visual gallery tooling
         uses: actions/checkout@v4
@@ -274,7 +274,7 @@ jobs:
       - name: Restore cached water CLI
         id: cache-water-cli
         if: inputs.water-path == '' && inputs.water-version == '' && inputs.water-artifact == ''
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/water-cli
           key: water-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.waterui-main.outputs.sha }}
@@ -410,6 +410,13 @@ jobs:
             echo "$cli_dir" >> "$GITHUB_PATH"
           fi
           "$cli_bin" --version
+
+      - name: Save built water CLI to cache
+        if: inputs.water-path == '' && inputs.water-version == '' && inputs.water-artifact == '' && steps.cache-water-cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/water-cli
+          key: water-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.waterui-main.outputs.sha }}
 
       - name: Render visual gallery with water preview --all
         id: preview-all
