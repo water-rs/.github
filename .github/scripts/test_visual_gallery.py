@@ -527,11 +527,51 @@ class VisualGalleryTests(unittest.TestCase):
             self.assertIn(expected_input, wf_inputs, f"missing input: {expected_input}")
 
         gallery_steps = visual_parsed["jobs"]["gallery"]["steps"]
+        setup_linux_steps = [
+            step
+            for step in gallery_steps
+            if step.get("uses") == "water-rs/.github/.github/actions/setup-linux-deps@main"
+        ]
+        self.assertEqual(len(setup_linux_steps), 1)
+        self.assertEqual(setup_linux_steps[0]["with"]["profile"], "desktop")
+
+        stow_steps = [
+            step for step in gallery_steps if step.get("uses") == "water-rs/stow@main"
+        ]
+        self.assertEqual(len(stow_steps), 1)
+
+        cache_steps = [
+            step
+            for step in gallery_steps
+            if step.get("id") == "cache-water-cli"
+            and step.get("uses") == "actions/cache@v4"
+        ]
+        self.assertEqual(len(cache_steps), 1)
+        self.assertEqual(cache_steps[0]["with"]["path"], "${{ runner.temp }}/water-cli")
+        self.assertIn(
+            "water-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.waterui-main.outputs.sha }}",
+            cache_steps[0]["with"]["key"],
+        )
+
+        sha_steps = [
+            step for step in gallery_steps if step.get("id") == "waterui-main"
+        ]
+        self.assertEqual(len(sha_steps), 1)
+        self.assertIn(
+            "git ls-remote https://github.com/water-rs/waterui.git refs/heads/main",
+            sha_steps[0].get("run", ""),
+        )
+
         source_build_steps = [
             step for step in gallery_steps if "cargo install" in step.get("run", "")
         ]
-        self.assertEqual(len(source_build_steps), 1)
-        self.assertIn("inputs.water-path", source_build_steps[0].get("if", ""))
+        self.assertEqual(len(source_build_steps), 2)
+        self.assertIn("inputs.water-path != ''", source_build_steps[0].get("if", ""))
+        self.assertIn("inputs.water-path == ''", source_build_steps[1].get("if", ""))
+        self.assertIn(
+            "https://github.com/water-rs/waterui.git",
+            source_build_steps[1].get("run", ""),
+        )
 
     def test_setup_linux_deps_action_and_flake_are_valid(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
