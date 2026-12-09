@@ -534,6 +534,7 @@ class VisualGalleryTests(unittest.TestCase):
         ]
         self.assertEqual(len(setup_linux_steps), 1)
         self.assertEqual(setup_linux_steps[0]["with"]["profile"], "desktop")
+        self.assertIn("libclang", setup_linux_steps[0]["with"]["extra"])
 
         stow_steps = [
             step for step in gallery_steps if step.get("uses") == "water-rs/stow@main"
