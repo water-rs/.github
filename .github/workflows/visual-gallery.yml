@@ -407,7 +407,7 @@ jobs:
         env:
           GALLERY_DIR: ${{ runner.temp }}/visual-gallery
           BACKEND: ${{ inputs.backend }}
-          PLATFORM: ${{ inputs.platform }}
+          GALLERY_PLATFORM: ${{ inputs.platform }}
           THEME: ${{ inputs.theme }}
           REFERENCE: ${{ inputs.reference }}
           CRATE_PATH: ${{ inputs.path }}
@@ -427,8 +427,8 @@ jobs:
           if [ -n "$BACKEND" ]; then
             cmd+=(--backend "$BACKEND")
           fi
-          if [ -n "$PLATFORM" ]; then
-            cmd+=(--platform "$PLATFORM")
+          if [ -n "$GALLERY_PLATFORM" ]; then
+            cmd+=(--platform "$GALLERY_PLATFORM")
           fi
           if [ -n "$THEME" ]; then
             cmd+=(--theme "$THEME")
