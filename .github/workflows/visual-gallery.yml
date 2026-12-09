@@ -223,6 +223,12 @@ jobs:
           WATER_PATH: ${{ inputs.water-path }}
         run: |
           set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ] && [ -n "${VCToolsInstallDir:-}" ]; then
+            msvc_bin="$(cygpath -u "$VCToolsInstallDir")/bin/Host${VSCMD_ARG_HOST_ARCH:-x64}/${VSCMD_ARG_TGT_ARCH:-x64}"
+            if [ -d "$msvc_bin" ]; then
+              export PATH="${msvc_bin}:${PATH}"
+            fi
+          fi
           if [ -d "$WATER_PATH" ]; then
             cli_path="$WATER_PATH"
           elif [ -d "${GITHUB_WORKSPACE}/${WATER_PATH}" ]; then
@@ -332,6 +338,12 @@ jobs:
           }
 
           install_from_waterui_main() {
+            if [ "$RUNNER_OS" = "Windows" ] && [ -n "${VCToolsInstallDir:-}" ]; then
+              msvc_bin="$(cygpath -u "$VCToolsInstallDir")/bin/Host${VSCMD_ARG_HOST_ARCH:-x64}/${VSCMD_ARG_TGT_ARCH:-x64}"
+              if [ -d "$msvc_bin" ]; then
+                export PATH="${msvc_bin}:${PATH}"
+              fi
+            fi
             local clone_dir="${RUNNER_TEMP}/waterui-cli-src"
             local install_dir="${RUNNER_TEMP}/water-cli-install"
             rm -rf "$clone_dir" "$install_dir"
@@ -421,6 +433,12 @@ jobs:
           mkdir -p "$GALLERY_DIR"
           if [ "$RUNNER_OS" = "Windows" ]; then
             export WATER_HYDROLYSIS_FORCE_SOFTWARE_GPU_ADAPTER=1
+            if [ -n "${VCToolsInstallDir:-}" ]; then
+              msvc_bin="$(cygpath -u "$VCToolsInstallDir")/bin/Host${VSCMD_ARG_HOST_ARCH:-x64}/${VSCMD_ARG_TGT_ARCH:-x64}"
+              if [ -d "$msvc_bin" ]; then
+                export PATH="${msvc_bin}:${PATH}"
+              fi
+            fi
           fi
 
           cmd=(water preview --all --output-dir "$GALLERY_DIR")

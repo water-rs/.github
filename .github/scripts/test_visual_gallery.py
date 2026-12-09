@@ -573,6 +573,7 @@ class VisualGalleryTests(unittest.TestCase):
             "https://github.com/water-rs/waterui.git",
             source_build_steps[1].get("run", ""),
         )
+        self.assertIn("VCToolsInstallDir", visual_text)
 
     def test_setup_linux_deps_action_and_flake_are_valid(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
