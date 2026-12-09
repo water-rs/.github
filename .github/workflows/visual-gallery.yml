@@ -136,6 +136,12 @@ jobs:
           mv .water-rs-visual-gallery-tools/.github/scripts "${RUNNER_TEMP}/water-rs-visual-gallery-tools"
           rm -rf .water-rs-visual-gallery-tools
 
+      - name: Free unused runner disk space
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
       - name: Checkout caller repository
         uses: actions/checkout@v4
         with:
