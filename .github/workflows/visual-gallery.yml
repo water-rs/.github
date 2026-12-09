@@ -74,7 +74,7 @@ on:
         type: number
         default: 14
       water-version:
-        description: Optional water CLI release version or tag (e.g. cli/v0.6.1, 0.6.1, cli-latest)
+        description: Optional water CLI release version or tag (e.g. cli/v0.6.1, 0.6.1)
         required: false
         type: string
         default: ""
@@ -84,7 +84,7 @@ on:
         type: string
         default: ""
       water-path:
-        description: Optional local path to the water CLI crate inside the repository (builds from source only when set)
+        description: Optional local path to the water CLI crate inside the repository (overrides CI/cached install)
         required: false
         type: string
         default: ""
@@ -153,7 +153,7 @@ jobs:
         if: runner.os == 'Linux'
         uses: water-rs/.github/.github/actions/setup-linux-deps@main
         with:
-          profile: ${{ inputs.backend == 'gtk4' && 'desktop' || 'headless' }}
+          profile: desktop
           gpu: "true"
           runtime-fonts: "true"
           extra: ${{ inputs.backend == 'gtk4' && 'xvfb' || '' }}
@@ -165,7 +165,7 @@ jobs:
           dxc-release: v1.8.2505.1
           dxc-filename: dxc_2025_07_14.zip
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: water-rs/stow@main
         with:
           workspaces: ${{ inputs.working-directory }}
 
@@ -252,12 +252,34 @@ jobs:
           name: ${{ inputs.water-artifact }}
           path: ${{ runner.temp }}/water-cli
 
-      - name: Install water CLI from CI release or build artifact
+      - name: Resolve water-rs/waterui main HEAD SHA
+        id: waterui-main
+        if: inputs.water-path == '' && inputs.water-version == '' && inputs.water-artifact == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git ls-remote https://github.com/water-rs/waterui.git refs/heads/main | awk 'NR == 1 { print $1 }')"
+          if [ -z "$sha" ]; then
+            echo "::error::Failed to resolve water-rs/waterui main HEAD SHA"
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached water CLI
+        id: cache-water-cli
+        if: inputs.water-path == '' && inputs.water-version == '' && inputs.water-artifact == ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/water-cli
+          key: water-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.waterui-main.outputs.sha }}
+
+      - name: Install water CLI from CI release, build artifact, or waterui@main
         if: inputs.water-path == ''
         shell: bash
         env:
           WATER_VERSION: ${{ inputs.water-version }}
           WATER_ARTIFACT: ${{ inputs.water-artifact }}
+          WATERUI_MAIN_SHA: ${{ steps.waterui-main.outputs.sha }}
           GH_TOKEN: ${{ secrets.water_cli_token || github.token }}
           HAS_CROSS_REPO_TOKEN: ${{ secrets.water_cli_token != '' || github.repository == 'water-rs/waterui' }}
         run: |
@@ -309,6 +331,20 @@ jobs:
             fi
           }
 
+          install_from_waterui_main() {
+            local clone_dir="${RUNNER_TEMP}/waterui-cli-src"
+            local install_dir="${RUNNER_TEMP}/water-cli-install"
+            rm -rf "$clone_dir" "$install_dir"
+            git clone --depth 1 --branch main https://github.com/water-rs/waterui.git "$clone_dir"
+            if [ -n "$WATERUI_MAIN_SHA" ] && [ "$(git -C "$clone_dir" rev-parse HEAD)" != "$WATERUI_MAIN_SHA" ]; then
+              git -C "$clone_dir" fetch --depth 1 origin "$WATERUI_MAIN_SHA"
+              git -C "$clone_dir" checkout --detach "$WATERUI_MAIN_SHA"
+            fi
+            cargo install --locked --path "${clone_dir}/cli" --root "$install_dir"
+            cp "${install_dir}/bin/water"* "${cli_dir}/"
+            rm -rf "$clone_dir" "$install_dir"
+          }
+
           resolve_release_tag() {
             local ver="$1"
             case "$ver" in
@@ -334,24 +370,18 @@ jobs:
             elif [ -n "$WATER_VERSION" ]; then
               tag="$(resolve_release_tag "$WATER_VERSION")"
               install_release_tag "$tag"
-            elif [ "$HAS_CROSS_REPO_TOKEN" = "true" ]; then
-              downloaded=false
-              for candidate in $(default_ci_artifacts); do
-                if download_ci_artifact "$candidate"; then
-                  downloaded=true
-                  break
-                fi
-              done
-              if [ "$downloaded" != "true" ]; then
-                install_release_tag "cli-latest"
-              fi
             else
-              if ! install_release_tag "cli-latest"; then
+              downloaded=false
+              if [ "$HAS_CROSS_REPO_TOKEN" = "true" ]; then
                 for candidate in $(default_ci_artifacts); do
                   if download_ci_artifact "$candidate"; then
+                    downloaded=true
                     break
                   fi
                 done
+              fi
+              if [ "$downloaded" != "true" ]; then
+                install_from_waterui_main
               fi
             fi
           fi
