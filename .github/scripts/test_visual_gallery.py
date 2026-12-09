@@ -541,11 +541,13 @@ class VisualGalleryTests(unittest.TestCase):
         ]
         self.assertEqual(len(stow_steps), 1)
 
+        self.assertGreaterEqual(visual_parsed["jobs"]["gallery"]["timeout-minutes"], 75)
+
         cache_steps = [
             step
             for step in gallery_steps
             if step.get("id") == "cache-water-cli"
-            and step.get("uses") == "actions/cache@v4"
+            and step.get("uses") == "actions/cache/restore@v4"
         ]
         self.assertEqual(len(cache_steps), 1)
         self.assertEqual(cache_steps[0]["with"]["path"], "${{ runner.temp }}/water-cli")
@@ -553,6 +555,15 @@ class VisualGalleryTests(unittest.TestCase):
             "water-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.waterui-main.outputs.sha }}",
             cache_steps[0]["with"]["key"],
         )
+
+        save_cache_steps = [
+            step
+            for step in gallery_steps
+            if step.get("uses") == "actions/cache/save@v4"
+            and step.get("with", {}).get("path") == "${{ runner.temp }}/water-cli"
+        ]
+        self.assertEqual(len(save_cache_steps), 1)
+        self.assertEqual(save_cache_steps[0]["with"]["key"], cache_steps[0]["with"]["key"])
 
         sha_steps = [
             step for step in gallery_steps if step.get("id") == "waterui-main"
