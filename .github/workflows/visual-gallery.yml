@@ -470,6 +470,10 @@ jobs:
             cmd+=(--scale "$SCALE")
           fi
 
+          if [ "$RUNNER_OS" = "Linux" ] && [ "$BACKEND" = "gtk4" ]; then
+            export LIBGL_ALWAYS_SOFTWARE=1
+            export GALLIUM_DRIVER=llvmpipe
+          fi
           if [ "$RUNNER_OS" = "Linux" ] && [ "$BACKEND" = "gtk4" ] && [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
             xvfb-run -a "${cmd[@]}"
           else

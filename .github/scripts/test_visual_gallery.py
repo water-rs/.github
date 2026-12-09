@@ -574,10 +574,14 @@ class VisualGalleryTests(unittest.TestCase):
             source_build_steps[1].get("run", ""),
         )
         self.assertIn("VCToolsInstallDir", visual_text)
+        self.assertIn("LIBGL_ALWAYS_SOFTWARE=1", visual_text)
+        self.assertIn("GALLIUM_DRIVER=llvmpipe", visual_text)
 
     def test_setup_linux_deps_action_and_flake_are_valid(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
-        self.assertTrue((repo_root / "flake.nix").is_file())
+        flake_text = (repo_root / "flake.nix").read_text(encoding="utf-8")
+        self.assertIn("GTK_NIX_XDG_DATA_DIRS", flake_text)
+        self.assertIn("gsettings-desktop-schemas", flake_text)
         flake_lock = json.loads((repo_root / "flake.lock").read_text(encoding="utf-8"))
         self.assertEqual(flake_lock.get("root"), "root")
 
@@ -585,6 +589,13 @@ class VisualGalleryTests(unittest.TestCase):
         self.assertTrue(action_path.is_file(), f"missing {action_path}")
         action_text = action_path.read_text(encoding="utf-8")
         self.assertNotIn("apt-get", action_text)
+        for expected_var in (
+            "WATER_HYDROLYSIS_FORCE_SOFTWARE_GPU_ADAPTER",
+            "__EGL_VENDOR_LIBRARY_DIRS",
+            "LIBGL_DRIVERS_PATH",
+            "XDG_DATA_DIRS",
+        ):
+            self.assertIn(expected_var, action_text)
         parsed = yaml.safe_load(action_text)
         self.assertIsInstance(parsed, dict)
         self.assertEqual(parsed.get("runs", {}).get("using"), "composite")

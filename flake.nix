@@ -43,11 +43,16 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.libepoxy
+            pkgs.graphene
             pkgs.libxcb
+            pkgs.libx11
+            pkgs.cairo
             pkgs.glib
             pkgs.pango
             pkgs.gdk-pixbuf
             pkgs.gtk4
+            pkgs.gsettings-desktop-schemas
             pkgs.pipewire
             pkgs.systemdLibs
             pkgs.wayland
@@ -61,14 +66,21 @@
             pkgs.libgbm
             pkgs.mesa
             pkgs.libglvnd
+            pkgs.libepoxy
+            pkgs.graphene
             pkgs.wayland
             pkgs.libxkbcommon
             pkgs.libxcb
+            pkgs.libx11
+            pkgs.cairo
             pkgs.libva
             pkgs.alsa-lib
             pkgs.pipewire
             pkgs.systemdLibs
             pkgs.fontconfig
+            pkgs.glib
+            pkgs.pango
+            pkgs.gdk-pixbuf
             pkgs.gtk4
             pkgs.zlib
             pkgs.stdenv.cc.cc.lib
@@ -124,11 +136,13 @@
             pkgs.vulkan-loader
             pkgs.vulkan-headers
             pkgs.mesa
+            pkgs.libglvnd
           ];
 
           gpuRpathLibs = [
             pkgs.vulkan-loader
             pkgs.mesa
+            pkgs.libglvnd
           ];
 
           # Rustup's libLLVM.so defines its own DT_RUNPATH ($ORIGIN/../lib), so ld.so
@@ -141,8 +155,14 @@
           zlibDirectLinkFlags = "-L ${lib.getLib pkgs.zlib}/lib --no-as-needed -l:libz.so.1 --as-needed";
 
           fontsConf = self.packages.${system}.runtime-fonts-conf;
+          mesaLib = lib.getLib pkgs.mesa;
           icdArch = if pkgs.stdenv.hostPlatform.isx86_64 then "x86_64" else "aarch64";
-          lavapipeIcd = "${lib.getLib pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${icdArch}.json";
+          lavapipeIcd = "${mesaLib}/share/vulkan/icd.d/lvp_icd.${icdArch}.json";
+          eglVendorDir = "${mesaLib}/share/glvnd/egl_vendor.d";
+          gtkDataDirs = lib.concatStringsSep ":" [
+            "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}"
+            "${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}"
+          ];
         in
         {
           default = pkgs.mkShell {
@@ -157,8 +177,12 @@
             FONTCONFIG_FILE = "${fontsConf}";
             VK_DRIVER_FILES = lavapipeIcd;
             VK_ICD_FILENAMES = lavapipeIcd;
+            __EGL_VENDOR_LIBRARY_DIRS = eglVendorDir;
+            LIBGL_DRIVERS_PATH = "${mesaLib}/lib/dri";
+            GTK_NIX_XDG_DATA_DIRS = gtkDataDirs;
             WGPU_BACKEND = "vulkan";
             GALLIUM_OVERRIDE_CPU_CAPS = "avx";
+            WATER_HYDROLYSIS_FORCE_SOFTWARE_GPU_ADAPTER = "1";
             NIX_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags (desktopRpathLibs ++ gpuRpathLibs)}";
           };
 
@@ -170,6 +194,7 @@
               pkgs.fontconfig.bin
             ];
             buildInputs = desktopLibs;
+            GTK_NIX_XDG_DATA_DIRS = gtkDataDirs;
             WATERUI_NIX_RPATH_LDFLAGS = "${zlibDirectLinkFlags} ${rpathFlags desktopRpathLibs}";
           };
 
@@ -195,7 +220,7 @@
           gpu = pkgs.mkShell {
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = gpuLibs;
-            WATERUI_NIX_MESA_LIB = "${lib.getLib pkgs.mesa}";
+            WATERUI_NIX_MESA_LIB = "${mesaLib}";
             WATERUI_NIX_RPATH_LDFLAGS = rpathFlags gpuRpathLibs;
             WGPU_BACKEND = "vulkan";
             GALLIUM_OVERRIDE_CPU_CAPS = "avx";
